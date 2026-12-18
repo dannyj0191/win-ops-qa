@@ -1,0 +1,10 @@
+# PowerShell 脚本必须以 UTF-8 BOM + CRLF 保存，避免 Windows PowerShell 5.1 解析中文乱码。
+# 用 -text 原样存取字节，禁止任何换行/编码转换。
+*.ps1 -text
+
+# Markdown / JSON 统一 LF
+*.md text eol=lf
+*.json text eol=lf
+
+# 二进制
+*.png binary

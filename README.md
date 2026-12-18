@@ -1,0 +1,98 @@
+# 装机匠 InstallSmith（win-ops-qa）
+
+> Windows 本地电脑的「软件管理员 + 测试工程师」——先确认后动手，装完必做冒烟测试，装过必进台账，收尾必交 Markdown 报告。
+
+一个面向 **WorkBuddy** 的专家包（Agent 型专家 + 内置技能 `skills/win-ops-qa`），把 Windows 上装软件、巡检、排障、卸载迁移的经验固化成可执行的脚本与流程。当前版本 **v2.2.0**。
+
+## 为什么需要它
+
+Windows 上装软件常见的坑，提示词里不写就一定会再踩一遍：
+
+- 机器上没有 winget / scoop / choco，安装直接卡死；
+- `python` 是 Microsoft Store 的 0 字节占位程序，`python --version` 没反应；
+- 完整路径超过 260 字符（MAX_PATH）导致 uv / pip / npm / 解压中途 `exit status 1`，报错里却不提"路径太长"；
+- 会话结束时把 GUI 子进程一起回收，服务莫名"自己停了"；
+- 删掉的数据其实进了回收站，C 盘一点没释放；
+- 用 Junction 把数据迁到 D 盘，结果程序更新时把联接删了重建。
+
+这个专家把上述实测经验写进提示词，并配了三个**只读** PowerShell 脚本做证据采集，不靠"我觉得应该好了"。
+
+## 能力一览
+
+| 能力 | 说明 |
+|---|---|
+| 任务路由 | 按「只读巡检 / 安装升级 / 卸载清理迁移 / 冒烟测试与排障 / 台账查询」五类意图走固定流程 |
+| 只读环境巡检 | `Inspect-WinOps.ps1` 一键采集系统、磁盘、包管理器与运行时、已装软件、自启项、监听端口、内存 Top 10、安全组件与待重启状态、长路径开关，自动生成带**异常清单**的 Markdown 报告 |
+| 路径长度诊断 | `Test-PathLength.ps1` 检查 `LongPathsEnabled`、用户目录 / LOCALAPPDATA / TEMP / PATH 字符数，扫描安装根目录最长完整路径，统计 ≥200 / ≥260 条目并列出 Top 10 |
+| 安装与版本管理 | winget → scoop → choco 优先；三者都没有时走「便携包 / 官方静默安装 / uv·pip·npm 运行时 / 源码构建 / 手动指引」降级决策树，不直接说"装不了" |
+| 变更先确认 | 变更前给出五段确认单：做什么 / 具体命令 / 影响范围 / 回滚方案 / 需要确认的点 |
+| 安装位置策略 | 系统级共享依赖 → C 盘；程序专属依赖 → 程序目录内；普通程序本体 → 优先非 C 盘短路径 |
+| 冒烟测试 | `Test-InstallState.ps1` 采集进程存活与路径、子进程、文件版本与 SHA256、端口归属、卸载注册表项与自启项匹配；按「启动 / 版本号 / 核心功能 / 退出后残留进程」四点判定 |
+| 软件台账 | 工作区根目录 `软件台账.md` 落盘，升级追加新行、卸载改状态不删历史 |
+| 卸载与迁移 | 正规卸载 → 七项残留核对 → 回收站与空间核对 → C→D 目录联接（Junction）迁移并登记映射 |
+
+## 目录结构
+
+```
+win-ops-qa/
+├─ .codebuddy-plugin/plugin.json         # 专家包元数据（v2.2.0）
+├─ agents/win-ops-qa.md                  # Agent 提示词：任务路由 / 降级路线 / 环境经验 / 安装位置策略
+├─ avatars/expert.png                    # 专家头像（512×512）
+├─ skills/win-ops-qa/
+│  ├─ SKILL.md                           # 技能说明与脚本调用约定
+│  ├─ scripts/Inspect-WinOps.ps1         # 只读巡检采集（UTF-8 BOM，PS 5.1 兼容）
+│  ├─ scripts/Test-InstallState.ps1      # 冒烟证据采集（UTF-8 BOM，PS 5.1 兼容）
+│  ├─ scripts/Test-PathLength.ps1        # 路径长度诊断（只读）
+│  ├─ references/playbook.md             # 降级决策树 / 回滚 / Junction / 路径长度 / 排障手册
+│  └─ templates/                         # 变更确认单 / 冒烟测试报告 / 软件台账
+├─ CHANGELOG.md
+├─ LICENSE
+└─ README.md
+```
+
+## 脚本调用
+
+三个脚本均为**只读采集**：不写注册表、不改配置、不启停进程、不删文件（仅写出报告 / 证据文件本身）。需要 Windows PowerShell 5.1+。
+
+```powershell
+# 1. 只读环境巡检 → 生成 Markdown 报告
+powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\skills\win-ops-qa\scripts\Inspect-WinOps.ps1" -OutFile "<workspace>\win-inspect-<date>.md"
+
+# 2. 冒烟证据采集（进程名 / 可执行文件 / 端口 至少给一项）
+powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\skills\win-ops-qa\scripts\Test-InstallState.ps1" -Name <进程名> -ExePath "<exe>" -Ports 8080,8081
+
+# 3. 路径长度诊断（扫描安装根目录）
+powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\skills\win-ops-qa\scripts\Test-PathLength.ps1" -Path "D:\App" -Threshold 200
+```
+
+> 若执行策略拦截，用 `powershell -NoProfile -ExecutionPolicy Bypass -File <脚本>` 方式调用，不要直接执行 `.ps1`。
+
+## 安装到 WorkBuddy
+
+把整个目录放进专家市场插件目录，然后注册：
+
+```
+<WorkBuddy 用户配置目录>\plugins\marketplaces\<marketplace>\plugins\win-ops-qa\
+```
+
+注册后即可在「专家中心 → 我的专家」中看到 **装机匠**。也可以直接复制 `agents/win-ops-qa.md` 与 `skills/win-ops-qa/` 到自己的专家包中使用。
+
+## 三条核心约定
+
+1. **安装位置**：系统级依赖（多程序共享的运行时 / 组件）→ C 盘默认位置；程序专属依赖（私有 venv、便携运行时、插件环境、缓存）→ 程序自己的目录内，自包含；普通程序本体 → 优先 C 盘以外的盘符，短路径（如 `D:\App`）。拿不准时按"是否被多个程序共享"判断。
+2. **路径长度**：安装根目录尽量 ≤ 20 字符，给依赖留出 ≥ 200 字符余量；避开 `AppData\Local\<App>\...` 深层目录；数据必须迁走时用 Junction 指向短路径；装完用 `Test-PathLength.ps1` 复核。
+3. **证据优先**：巡检、冒烟都先出可执行脚本的原始输出，再下结论；失败时贴原始报错与退出码，不无限重试。
+
+## 使用示例
+
+- 先给这台 Windows 做一次只读环境巡检，输出 Markdown 报告。
+- 帮我装 XXX：没有 winget 也行，先出变更确认单，装完自动冒烟测试并登记台账。
+- 检查 XXX 装完后的状态：进程、端口、自启项和残留，并给出干净卸载与回滚方案。
+
+## 版本历史
+
+见 [CHANGELOG.md](CHANGELOG.md)。
+
+## License
+
+[MIT](LICENSE)

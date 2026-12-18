@@ -1,0 +1,246 @@
+# win-ops-qa Playbook（桌面运维与测试实操手册）
+
+本手册是装机匠的参考底稿：Agent 提示词里只放高频结论，细节命令与决策树放这里。
+
+---
+
+## 1. 无包管理器降级决策树
+
+探测（只读）：
+
+```powershell
+foreach ($c in 'winget','scoop','choco','docker','git','uv','node','npm','python','py','dotnet','java','curl','tar') {
+  $cmd = Get-Command $c -ErrorAction SilentlyContinue
+  if ($cmd) { "{0} -> {1}" -f $c, $cmd.Source } else { "{0} -> 缺失" -f $c }
+}
+```
+
+判定：
+- 至少一个包管理器可用 → 走包管理器（winget → scoop → choco）。
+- 全部缺失 → 按下面顺序给用户 2~3 个选项，标注推荐项：
+
+| 顺序 | 路线 | 适用 | 要点 |
+|---|---|---|---|
+| 1 | 便携版 / 官方压缩包 | 绿色软件、CLI 工具、部分桌面应用 | 下载 → SHA256 校验 → 解压到独立目录（大软件放 D 盘）→ 用户级 PATH 或快捷方式 |
+| 2 | 官方安装包静默安装 | 只提供 exe/msi 的桌面软件 | `/S` `/silent` `/VERYSILENT` `/quiet` `/qn` 等**以官方文档为准**；先记录默认安装路径与相关注册表 |
+| 3 | 运行时包管理器 | Python/Node/Go 生态工具 | `uv tool install` / `pip install --user` / `npm i -g` / `go install`；先探测运行时是否存在 |
+| 4 | 源码构建 | 仅前三种不可行且用户同意 | 需要编译器/构建工具，提前说明耗时与依赖 |
+| 5 | 手动安装指引 | 都不行 | 如实说明原因，给出可照做的分步指引 |
+
+### 下载与校验
+
+```powershell
+Invoke-WebRequest -Uri "<url>" -OutFile "<file>" -UseBasicParsing
+Get-FileHash "<file>" -Algorithm SHA256
+Get-AuthenticodeSignature "<file>" | Select-Object Status, SignerCertificate
+```
+
+- 优先官方下载地址与官方校验值；来源不明 → 停下来问用户。
+- 大文件下载失败先看已下载大小/临时文件，再决定续传或重下。
+
+### 镜像源与超时（仅示例，以工具文档为准）
+
+- PyPI：`--index-url https://mirrors.aliyun.com/pypi/simple` 或清华源；uv 可设环境变量 `UV_HTTP_TIMEOUT`、`UV_DEFAULT_INDEX`。
+- npm：`--registry https://registry.npmmirror.com`。
+- 长任务：先给足超时（如 30~40 分钟），记录耗时；超时后先判断卡在网络（下载/解析）还是编译，再换源 / 放大超时 / 分段执行，**不要无限重试**。
+
+---
+
+## 2. 变更确认单要素
+
+固定五段：做什么 / 具体命令 / 影响范围 / 回滚方案 / 需要你确认的点。影响范围至少覆盖：
+
+- 安装路径与占用空间（目标盘剩余 ≥ 安装体积 × 3）
+- 是否写入注册表 / 服务 / 计划任务 / 开机自启
+- 是否修改环境变量 PATH
+- 是否占用端口（装前 `Get-NetTCPConnection -LocalPort <port> -State Listen` 检查）
+- 是否需要管理员权限、是否需要重启
+- 是否会产生常驻进程
+
+---
+
+## 3. 回滚手段
+
+| 变更类型 | 回滚方式 |
+|---|---|
+| winget 安装 | `winget uninstall --id <ID> -e` |
+| 官方安装包 | 控制面板/设置卸载，或安装目录下 `uninstall.exe`；静默卸载参数以官方文档为准 |
+| 便携包 | 删除解压目录 + 移除 PATH/快捷方式（删前确认目录就是解压目录） |
+| 环境变量 | 改前备份原值（`[Environment]::GetEnvironmentVariable(name,'User')`），回滚写回原值 |
+| 注册表 | 改前 `reg export` 或 `Export-Clixml` 备份对应键；回滚导入 |
+| 自启项 | 改前记录原值（`Get-ItemProperty`），回滚写回或删除新建值 |
+| 目录迁移（Junction） | 删联接 → 把数据复制回原路径 → 核对后删除新位置副本（**不要直接删联接**） |
+
+回滚执行后必须在收尾报告里记录：执行了哪些步骤、结果如何、是否有残留。
+
+---
+
+## 4. C→D 迁移与目录联接（Junction）
+
+适用：应用把数据/缓存/虚拟环境写在 C 盘用户目录，C 盘紧张。
+
+步骤：
+1. 退出应用并确认进程全部退出（含子进程）。
+2. 复制原目录到目标位置：`robocopy "<src>" "<dst>" /E /COPYALL /R:1 /W:1`（robocopy 退出码 0~7 都算成功）。
+3. 校验文件数与总大小一致。
+4. 删除原目录（进回收站，必要时之后清空回收站）。
+5. 建联接：`New-Item -ItemType Junction -Path "<原路径>" -Target "<新路径>"`。
+6. 验证：`Get-Item "<原路径>" | Select-Object FullName, LinkType, Target`；启动应用确认正常。
+7. 在台账/报告登记映射关系。
+
+注意：
+- 大量 .exe/脚本可能硬编码原路径（虚拟环境里的入口脚本尤甚），所以**联接必须保留**，不能用"改配置指向新目录"替代联接，除非应用明确支持。
+- 应用自带"更改数据目录/存储位置"设置时，优先用应用自带设置。
+
+---
+
+## 5. 回收站与空间核对
+
+```powershell
+# 只读：查看回收站条目数与体积
+$rb = (New-Object -ComObject Shell.Application).NameSpace(10)
+$items = $rb.Items()
+"回收站条目数: {0}" -f $items.Count
+"回收站体积(MB): {0:N1}" -f (($items | Measure-Object -Property Size -Sum).Sum / 1MB)
+
+# 只读：核对磁盘剩余
+Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID, @{n='TotalGB';e={[math]::Round($_.Size/1GB,1)}}, @{n='FreeGB';e={[math]::Round($_.FreeSpace/1GB,1)}}
+```
+
+- "删了但空间没变" → 大概率在回收站。
+- **清空回收站是破坏性操作**：必须单独确认；不要用会误删其他文件的方式，只清理与本次任务相关的条目或经用户明确同意后再整体清空。
+
+---
+
+## 6. 进程、端口与自启核对
+
+```powershell
+# 进程与路径
+Get-Process -Name <name> -ErrorAction SilentlyContinue | Select-Object Name, Id, Path, StartTime
+# 子进程 / 孤儿进程
+Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq <pid> } | Select-Object Name, ProcessId, CommandLine
+# 端口归属
+Get-NetTCPConnection -LocalPort <port> -State Listen | Select-Object LocalAddress, LocalPort, OwningProcess
+# 自启（HKCU/HKLM Run + 启动文件夹）
+Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue
+Get-ChildItem ([Environment]::GetFolderPath('Startup')) -ErrorAction SilentlyContinue
+```
+
+- 用 `Start-Process` 在工具会话里启动的 GUI 可能随会话结束被回收：验证"用户双击能否存活"用 `explorer.exe "<exe>"` 启动，再另起命令查进程。
+- 卸载/停服务后必须按进程树检查残留，孤儿进程常见于主进程退出但工作进程未退。
+
+---
+
+## 7. 冒烟测试判定基线
+
+| 测试项 | 通过标准 |
+|---|---|
+| 启动 | 进程存活 ≥ 10 秒且路径正确（GUI 需出现主窗口） |
+| 版本号 | `VersionInfo` 或 `--version` 输出与目标版本一致 |
+| 核心功能 | 按类型选最小真实操作：CLI 跑一条真实命令；GUI 打开主界面；服务/Web 端口监听且健康接口 200；插件/机器人日志出现连接成功 |
+| 退出后残留进程 | 正常退出后主进程与子进程均退出，无孤儿进程 |
+| 健康检查（服务/Web 追加） | 端口监听 + HTTP 200 + 日志首屏无 ERROR/Exception |
+
+失败时定位顺序：进程是否存活 → 日志最后 30 行 → 端口/权限/依赖 → 配置项 → 网络/镜像源。失败项必须附原始报错，并给 2 个备选方案。
+
+---
+
+## 8. 本机实测坑位速记
+
+- 本机（Windows 10 Pro 21H2 / Build 19044）实测：无 winget / scoop / choco / docker / git；`python` 为 WindowsApps 0 字节占位；无 WSL/Hyper-V；Windows Update 被禁用。
+- 执行策略/安全策略可能拦截 `iex`、直接执行 `.ps1`、`reg.exe`、`cmd.exe`：先落地脚本再 `powershell -NoProfile -ExecutionPolicy Bypass -File`。
+- 工具会话结束会回收其启动的 GUI 子进程；用 `explorer.exe` 启动可稳定存活。
+- 系统删除文件默认进回收站，"删完 C 盘没释放"先查回收站。
+- 通过 Junction 把用户目录迁到 D 盘后，联接必须保留；桌面版应用自动更新时可能重建目录/触发重装，迁移后要观察一次升级流程是否破坏联接。
+- 自启项不继承当前会话临时环境变量（如遥测开关），需要写进用户环境变量或启动脚本。
+
+---
+
+## 9. 路径长度限制（MAX_PATH 260）与规避
+
+**本机实测首要安装失败原因**：完整路径超过 260 字符时，未感知长路径的工具（部分旧工具链、脚本、解压器）会安装中途失败，报错常是 `exit status 1` / "找不到文件" / 无明确原因的失败，**不一定**出现"路径太长"字样。
+
+### 检查
+
+```powershell
+# 长路径开关（只读）
+(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled).LongPathsEnabled
+# 关键路径长度（只读）
+$env:USERPROFILE.Length; $env:LOCALAPPDATA.Length; $env:TEMP.Length; $env:PATH.Length
+# 扫描安装根目录下最长路径（只读，技能脚本）
+powershell -NoProfile -ExecutionPolicy Bypass -File "<expert-dir>\skills\win-ops-qa\scripts\Test-PathLength.ps1" -Path "D:\App" -Threshold 200
+```
+
+判定参考：
+- 完整路径 ≥ 200 字符：偏长，后续升级/插件/依赖嵌套可能把它推过 260；
+- 完整路径 ≥ 260 字符：超限，工具不感知长路径时必坏；
+- `LongPathsEnabled=0` 且 `USERPROFILE` 较长（≥ 45 字符）：风险显著升高。
+
+### 典型深路径来源（实测）
+
+- Python 虚拟环境：`...\instances\<实例>\venvs\<版本>\Lib\site-packages\<包>\...`
+- 插件运行时环境：`...\data\plugin-runtime\environments\sha256\<64位哈希>.<8位随机>\site-packages\<包>\<资源目录>\...`
+- `node_modules\<包>\node_modules\...`、Electron / 浏览器缓存、`uv` 缓存
+- 实测：同一份 LangBot 数据在 `D:\LangBot` 下最长 254 字符；若放回 `C:\Users\Administrator\AppData\Local\LangBot`（+29 字符）即约 283 字符 → 超限，正是当时桌面版在 C 盘装不上的原因。
+
+### 规避（按优先级）
+
+1. **短安装根路径**：`D:\LangBot`、`D:\App`、`C:\Tools` 这类；整条根路径 ≤ 20 字符，给依赖留 ≥ 200 字符余量。
+2. **数据目录也用短路径**：应用数据目录/缓存目录迁到 `D:\<短名>\data` 并用目录联接（Junction）挂回原路径，见第 4 节。
+3. **不要装在 `C:\Users\<用户>\AppData\Local\<App>\...` 深层目录**；`USERPROFILE` 本身很长时更要注意。
+4. **临时/缓存目录**：给工具设短缓存目录，如 `UV_CACHE_DIR=D:\uc`、`PIP_CACHE_DIR=D:\pc`、`npm_config_cache=D:\nc`。
+5. **开启系统长路径**（`LongPathsEnabled=1`，DWORD，位于 `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem`）：需管理员权限 + 重启，且只是让"感知长路径"的程序受益，旧工具仍按 260 截断；属于系统级变更，**必须出确认单并经用户确认**。
+6. **`\\?\` 前缀**：脚本里访问超长路径时用 `\\?\C:\...`（只对 Win32 API 有效，路径需为绝对路径且用反斜杠）。
+7. **robocopy 搬运**：robocopy 支持长路径，复制深层目录时用它而不是资源管理器。
+
+### 变更确认单里要写清
+
+- 安装根路径 + 字符数；预计最长子路径（用 `Test-PathLength.ps1` 的同类估算）；长路径开关现状；是否需要开启长路径（需管理员 + 重启）。
+
+---
+
+## 10. 回滚与收尾检查清单
+
+- [ ] 变更前备份已就位（注册表导出 / 配置复制 / 目录复制校验）
+- [ ] 回滚步骤已写入确认单且可执行
+- [ ] 冒烟测试四点 + 健康检查（服务/Web）已记录，失败项附原始报错
+- [ ] `软件台账.md` 已登记（升级追加新行 / 卸载改状态不删历史）
+- [ ] 收尾报告已落盘（做了什么 / 测试结果 / 遗留问题 / 下一步建议），告知用户路径
+
+---
+
+## 11. 安装位置策略（用户约定）
+
+| 类别 | 安装位置 | 判断标准 | 典型例子 | 反例（不要这样做） |
+|---|---|---|---|---|
+| 系统级依赖环境 | **C 盘**默认系统位置 | 多个程序共享、需要全局可见 | 全局 Python/Node/.NET/Java 运行时、VC++ Redistributable、全局 CLI 工具（uv/pipx/volta 全局）、系统服务组件 | 把共享运行时塞进某个程序目录导致其他程序找不到 |
+| 程序专属依赖 | **该程序自己的目录内** | 只服务单一程序，应随程序整体迁移/卸载 | 私有 venv、便携运行时、插件运行时环境（如 `D:\LangBot\data\...`）、私有 `node_modules`、模型/缓存 | 散落到 `AppData\Local` 或系统目录，卸载后留一堆残留 |
+| 普通程序本体 | **C 盘以外的盘符**（本机 D 盘，短路径） | 独立应用，不需要放系统盘 | `D:\App`、`D:\LangBot`、`D:\Tools\xxx` | 默认一路下一步装到 `C:\Program Files\...` 或 `AppData\Local\...` |
+
+决策流程（安装前 30 秒）：
+
+1. 这东西是不是被多个程序/系统共享？是 → 系统级依赖 → **C 盘**。
+2. 不是共享，只是某个程序自己要用的运行环境/依赖？→ **装进该程序目录内**（自包含）。
+3. 都不是，是要装的软件本体？→ **非 C 盘短路径**（`D:\<短名>`，根路径 ≤ 20 字符）。
+4. 拿不准 → 看官方安装器默认行为与程序是否支持自定义目录；在确认单里说明判断依据让用户拍板。
+
+示例命令（仅示意，参数以官方文档为准）：
+
+```powershell
+# 普通程序本体 → D 盘短路径（官方安装包）
+# 以官方静默参数 + 目标目录参数为准，例如 NSIS 系 /D=D:\App
+# 便携包 → 直接解压到 D:\App
+
+# 程序专属依赖 → 程序目录内
+uv venv "D:\App\venv"                    # 虚拟环境放程序目录
+$env:UV_CACHE_DIR = "D:\App\cache\uv"    # 缓存也放程序目录内（同时规避 MAX_PATH）
+
+# 系统级依赖 → C 盘默认位置
+winget install --id Python.Python.3.12 -e    # 全局运行时（若 winget 可用）
+# 或官方安装包默认路径安装到 C:\ 下系统位置
+```
+
+与路径长度的配合：普通程序放 D 盘短根（`D:\LangBot`）+ 专属依赖放程序目录内，天然把完整路径压在 260 字符以内；若某程序强制把依赖装到 `AppData\Local\<App>` 深层目录，用目录联接（Junction）把它指到 D 盘短路径（见第 4 节）。
+
+变更确认单「影响范围」里必须写明：本次安装属于哪一类、为什么、目标盘符与路径、预计占用空间。

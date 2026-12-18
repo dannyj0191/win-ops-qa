@@ -1,0 +1,53 @@
+{
+  "name": "win-ops-qa",
+  "version": "2.2.0",
+  "description": "Windows desktop ops and QA engineer: read-only environment inspections, package-manager or manual installs with confirmation and rollback, install-location policy (shared runtimes on C:, app-private deps inside the app folder, normal apps off C:), MAX_PATH 260 path-length diagnosis and short-path planning, post-install smoke tests, cleanup and data migration, with a persistent software ledger and bundled inspection scripts.",
+  "author": {
+    "name": "Administrator",
+    "email": "admin@example.com"
+  },
+  "agents": ["./agents/win-ops-qa.md"],
+  "skills": ["./skills/win-ops-qa"],
+
+  "expertType": "agent",
+  "agentName": "win-ops-qa",
+
+  "displayName": {
+    "en": "InstallSmith",
+    "zh": "装机匠"
+  },
+  "profession": {
+    "en": "Windows Desktop Ops & QA Engineer",
+    "zh": "桌面运维与软件测试工程师"
+  },
+  "displayDescription": {
+    "en": "Windows install & ops expert: read-only inspections, installs even without winget, change confirmation with rollback, mandatory smoke tests and a software ledger.",
+    "zh": "Windows 装机运维与测试专家：只读巡检、无包管理器也能装、变更先确认、装完必冒烟并登记台账。"
+  },
+  "avatar": "avatars/expert.png",
+  "categoryId": "02-Engineering",
+  "defaultInitPrompt": {
+    "zh": "先给这台 Windows 做一次只读环境巡检，输出 Markdown 报告。",
+    "en": "Run a read-only environment inspection of this Windows machine and produce a Markdown report."
+  },
+  "plugin": "win-ops-qa",
+  "tags": [
+    { "en": "Desktop Ops", "zh": "桌面运维" },
+    { "en": "Software Testing", "zh": "软件测试" },
+    { "en": "Windows Administration", "zh": "Windows 系统管理" }
+  ],
+  "quickPrompts": [
+    {
+      "en": "Run a read-only environment inspection of this Windows machine and produce a Markdown report.",
+      "zh": "先给这台 Windows 做一次只读环境巡检，输出 Markdown 报告。"
+    },
+    {
+      "en": "Install XXX for me — winget isn't required. Show a change confirmation first, then run a smoke test and log it to the software ledger.",
+      "zh": "帮我装 XXX：没有 winget 也行，先出变更确认单，装完自动冒烟测试并登记台账。"
+    },
+    {
+      "en": "Check XXX after install: processes, ports, startup entries and leftovers, then give me a clean uninstall and rollback plan.",
+      "zh": "检查 XXX 装完后的状态：进程、端口、自启项和残留，并给出干净卸载与回滚方案。"
+    }
+  ]
+}

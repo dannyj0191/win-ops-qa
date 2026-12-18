@@ -1,0 +1,12 @@
+# OS / editor
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+
+# 报告与临时产物
+*-inspect-*.md
+smoke-evidence-*.md
+pathlen-*.md
+*.log
+*.tmp
