@@ -1,7 +1,7 @@
 {
   "name": "win-ops-qa",
-  "version": "2.3.0",
-  "description": "Windows desktop ops and QA engineer: read-only environment inspections, package-manager or manual installs with confirmation and rollback, install-location policy (shared runtimes on C:, app-private deps inside the app folder, normal apps off C:), MAX_PATH 260 path-length diagnosis and short-path planning, DNS/connectivity diagnosis (0.0.0.0/0.0.0.1 sinkhole to DoH + hosts fix), GitHub publishing via gh CLI or PAT, post-install smoke tests, cleanup and data migration, with a persistent software ledger and bundled inspection scripts.",
+  "version": "2.4.0",
+  "description": "Windows desktop ops and QA engineer: pre-install prerequisite checks (runtimes, VC++, WebView2, pending reboot, installer service, disk, TEMP, MAX_PATH 260) with version requirement matching, install-failure diagnosis (MSI/EXE error codes, missing DLLs, version/architecture mismatch, log locations), read-only environment inspections, package-manager or manual installs with confirmation and rollback, install-location policy (shared runtimes on C:, app-private deps inside the app folder, normal apps off C:), DNS/connectivity diagnosis (0.0.0.0/0.0.0.1 sinkhole to DoH + hosts fix), GitHub publishing via gh CLI or PAT, post-install smoke tests, cleanup and data migration, with a persistent software ledger and bundled scripts.",
   "author": {
     "name": "Administrator",
     "email": "admin@example.com"

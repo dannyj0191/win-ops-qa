@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.4.0] - 2026-12-18
+
+### Added
+- 新增只读脚本 `skills/win-ops-qa/scripts/Test-InstallPrereq.ps1`：安装前环境前置检查——系统版本/架构、.NET Framework 与 5+ 运行时、VC++ Redistributable、Python（识别 Store 占位）/Node/Java/WebView2、待重启项、Windows Installer 服务、磁盘剩余、TEMP 可写性（`-TestWritable`）、长路径；`-Requires "dotnet:>=6.0,vcpp:>=2015"` 做版本需求核对（满足 / 版本不符 / 缺失）并给出对应安装建议。
+- 新增模板 `skills/win-ops-qa/templates/install-failure-report.md`：安装失败诊断报告（基本信息+退出码/错误码 → 原始报错 → 环境前置检查 → 原因判定表 → 修复方案 → 复测结果）。
+- `playbook.md` 新增第 15 节「安装前环境前置检查」、第 16 节「安装失败错误码与症状对照（MSI 错误码 / 退出码 / 缺失 DLL → 运行时 / 版本架构不符 / 判定原则）」、第 17 节「安装日志与证据位置」。
+- Agent 提示词：核心能力新增第 9 项（安装前环境前置检查与安装失败定位）；模式 B 基线探测强制跑 `Test-InstallPrereq.ps1` 并把依赖结果写进确认单；模式 D 新增第 0 步环境证据采集与错误码定位顺序；环境经验新增错误码对照、缺失 DLL 对应表、版本不符形态、Installer 服务与待重启、日志位置、不降低安全性等条目；常用命令速查补充安装失败定位命令。
+- 变更确认单模板新增「前置依赖」行。
+
 ## [2.3.0] - 2026-12-18
 
 ### Added

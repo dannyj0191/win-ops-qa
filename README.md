@@ -2,7 +2,7 @@
 
 > Windows 本地电脑的「软件管理员 + 测试工程师」——先确认后动手，装完必做冒烟测试，装过必进台账，收尾必交 Markdown 报告。
 
-一个面向 **WorkBuddy** 的专家包（Agent 型专家 + 内置技能 `skills/win-ops-qa`），把 Windows 上装软件、巡检、排障、卸载迁移、网络诊断与 GitHub 发布的经验固化成可执行的脚本与流程。当前版本 **v2.3.0**。
+一个面向 **WorkBuddy** 的专家包（Agent 型专家 + 内置技能 `skills/win-ops-qa`），把 Windows 上装软件、巡检、排障、卸载迁移、网络诊断与 GitHub 发布的经验固化成可执行的脚本与流程。当前版本 **v2.4.0**。
 
 ## 为什么需要它
 
@@ -15,7 +15,8 @@ Windows 上装软件常见的坑，提示词里不写就一定会再踩一遍：
 - 删掉的数据其实进了回收站，C 盘一点没释放；
 - 用 Junction 把数据迁到 D 盘，结果程序更新时把联接删了重建；
 - 域名被 DNS 污染成 `0.0.0.1`，浏览器报 `ERR_ADDRESS_UNREACHABLE`，换 DNS 服务器也没用；
-- GitHub 连接器授权成功却建不了仓库（`403 Resource not accessible by integration`），还推不了二进制。
+- GitHub 连接器授权成功却建不了仓库（`403 Resource not accessible by integration`），还推不了二进制；
+- 装软件前没查依赖：缺 VC++ / .NET / WebView2、待重启没重启、MSI 报 1603/1618/2502/2503、x64 包装进 x86 系统、刚装完运行时当前终端还提示「不是内部或外部命令」。
 
 这个专家把上述实测经验写进提示词，并配了三个**只读** PowerShell 脚本做证据采集，不靠"我觉得应该好了"。
 
@@ -34,13 +35,15 @@ Windows 上装软件常见的坑，提示词里不写就一定会再踩一遍：
 | 卸载与迁移 | 正规卸载 → 七项残留核对 → 回收站与空间核对 → C→D 目录联接（Junction）迁移并登记映射 |
 | 网络与 DNS 诊断 | `Test-NetDiag.ps1` 对比系统解析与 DoH 解析、核对 hosts、探测 TCP 443 与 HTTPS；识别 `0.0.0.0 / 0.0.0.1 / 127.0.0.1` 类污染并给出 hosts 修复命令（备份 → 带标记块追加 → `flushdns` → 验证） |
 | GitHub 发布 | 凭据边界：连接器（GitHub App 令牌）不能建仓库、只推文本；`gh` 设备码（`repo` scope）或 PAT 才能建仓库 + 推二进制与提交历史。含便携 gh 安装、`gh repo create --push`、远端 commit/文件/字节核对 |
+| 安装前环境前置检查 | `Test-InstallPrereq.ps1` 核对系统版本/架构、.NET Framework 与 5+ 运行时、VC++、Python/Node/Java/WebView2、待重启项、Windows Installer 服务、磁盘、TEMP 可写性、长路径；`-Requires "dotnet:>=6.0,vcpp:>=2015"` 做版本需求核对（满足 / 版本不符 / 缺失）并给安装建议 |
+| 安装失败错误码定位 | MSI 1603/1618/1612/2502/2503/3010/1722/1935 与退出码对照、缺失 DLL → 运行时对应表（VC++/UCRT/.NET/WebView2）、架构/版本不符（0xc000007b、EBADENGINE、Requires-Python）、安装日志位置；诊断报告模板 `install-failure-report.md` |
 
 ## 目录结构
 
 ```
 win-ops-qa/
-├─ .codebuddy-plugin/plugin.json         # 专家包元数据（v2.3.0）
-├─ agents/win-ops-qa.md                  # Agent 提示词：任务路由 / 降级路线 / 环境经验 / 安装位置策略 / 网络诊断 / GitHub 发布
+├─ .codebuddy-plugin/plugin.json         # 专家包元数据（v2.4.0）
+├─ agents/win-ops-qa.md                  # Agent 提示词：任务路由 / 降级路线 / 环境经验 / 安装位置策略 / 环境前置检查 / 错误码定位 / 网络诊断 / GitHub 发布
 ├─ avatars/expert.png                    # 专家头像（512×512）
 ├─ skills/win-ops-qa/
 │  ├─ SKILL.md                           # 技能说明与脚本调用约定
@@ -48,8 +51,9 @@ win-ops-qa/
 │  ├─ scripts/Test-InstallState.ps1      # 冒烟证据采集（UTF-8 BOM，PS 5.1 兼容）
 │  ├─ scripts/Test-PathLength.ps1        # 路径长度诊断（只读）
 │  ├─ scripts/Test-NetDiag.ps1           # 网络与 DNS 污染诊断（只读）
-│  ├─ references/playbook.md             # 降级决策树 / 回滚 / Junction / 路径长度 / DNS 修复 / GitHub 发布 / 排障手册
-│  └─ templates/                         # 变更确认单 / 冒烟测试报告 / 软件台账
+│  ├─ scripts/Test-InstallPrereq.ps1     # 安装前环境前置检查（只读）
+│  ├─ references/playbook.md             # 降级决策树 / 回滚 / Junction / 路径长度 / DNS 修复 / GitHub 发布 / 前置检查 / 错误码对照 / 排障手册
+│  └─ templates/                         # 变更确认单 / 冒烟测试报告 / 安装失败诊断报告 / 软件台账
 ├─ CHANGELOG.md
 ├─ LICENSE
 └─ README.md
@@ -57,7 +61,7 @@ win-ops-qa/
 
 ## 脚本调用
 
-四个脚本均为**只读采集**：不写注册表、不改配置、不启停进程、不删文件（仅写出报告 / 证据文件本身）。需要 Windows PowerShell 5.1+。
+五个脚本均为**只读采集**（`Test-InstallPrereq.ps1 -TestWritable` 例外：只写一个临时探针文件并立即删除）：不写注册表、不改配置、不启停进程、不删文件（仅写出报告 / 证据文件本身）。需要 Windows PowerShell 5.1+。
 ```powershell
 # 1. 只读环境巡检 → 生成 Markdown 报告
 powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\skills\win-ops-qa\scripts\Inspect-WinOps.ps1" -OutFile "<workspace>\win-inspect-<date>.md"
@@ -70,6 +74,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\skills\win-ops-qa\sc
 
 # 4. 网络诊断（排查"打不开 / 解析到 0.0.0.1 / 端口不通"）
 powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\skills\win-ops-qa\scripts\Test-NetDiag.ps1" -Targets codebuddy.ai,github.com -OutFile "<workspace>\netdiag-<date>.md"
+
+# 5. 安装前环境前置检查（排查"环境错误 / 依赖缺失 / 版本不符"）
+powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\skills\win-ops-qa\scripts\Test-InstallPrereq.ps1" -TargetDir "D:\App" -Requires "dotnet:>=6.0,vcpp:>=2015,webview2:any" -OutFile "<workspace>\prereq-<date>.md"
 ```
 
 > 若执行策略拦截，用 `powershell -NoProfile -ExecutionPolicy Bypass -File <脚本>` 方式调用，不要直接执行 `.ps1`。

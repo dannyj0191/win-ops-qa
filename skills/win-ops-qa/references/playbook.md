@@ -381,3 +381,106 @@ gh api -H "Accept: application/vnd.github.raw" "repos/<owner>/<repo>/contents/<p
 3. 解压到短路径：全局 CLI → `C:\Tools\<tool>\bin`（按安装位置策略，系统级/全局 CLI 放 C 盘）；程序专属工具 → 程序目录内。
 4. 用户级 PATH 追加（免管理员）：`[Environment]::SetEnvironmentVariable('Path', $old.TrimEnd(';') + ';C:\Tools\<tool>\bin', 'User')`；当前会话立即生效要重新读取 Machine+User 拼接。
 5. 验证：`<tool> --version`；登记台账；记录回滚（删目录 + 去掉 PATH 条目）。
+
+---
+
+## 15. 安装前环境前置检查（依赖 / 版本 / 权限）
+
+安装类失败里占比最高的三类：**环境错误**（权限、待重启、Installer 服务、TEMP 不可写、路径过长）、**依赖缺失**（.NET、VC++、WebView2、Java、Python/Node）、**版本不符**（系统 Build、运行时大版本、架构、pip/npm engine）。装之前用只读脚本一次性核对：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "<expert-dir>\skills\win-ops-qa\scripts\Test-InstallPrereq.ps1" -TargetDir "<安装目录>" -Requires "dotnet:>=6.0,vcpp:>=2015,webview2:any" -OutFile "<workspace>\prereq-<date>.md"
+# MSI 报 1603/2503 时追加 -TestWritable 验证 TEMP 可写（写一个临时文件后立即删除）
+```
+
+### 检查清单与判定
+
+| 类别 | 检查项 | 不满足的后果 | 处理 |
+|---|---|---|---|
+| 系统 | OS Build / 架构 | 低于要求直接拒绝安装；x64 包装不进 x86 系统 | 换匹配版本或换安装包 |
+| 待重启 | CBS RebootPending / WindowsUpdate RebootRequired / PendingFileRenameOperations | MSI 报 1618 / 3010 / 1603 | 先重启再装 |
+| 服务 | `msiserver` 被 Disabled 或缺失 | MSI 报 1601 / 1618 / 1722 | 改回手动/自动并启动 |
+| 磁盘 | 目标盘剩余 < 安装体积 × 3 | 解压/复制中途失败、0x8007000e | 清理或换盘 |
+| 路径 | 目标目录 ≥ 200 字符 / 长路径未开 | 依赖安装、解压时 `exit status 1` | 换短路径（`D:\App`），见第 9 节 |
+| 临时目录 | TEMP 不可写 | MSI 1603 / 2502 / 2503 | 修权限或把 TEMP 指到可写短路径 |
+| 运行时 | .NET Framework / .NET 5+ / VC++ / WebView2 / Java / Python / Node | 缺 DLL、启动闪退、安装器先决条件失败 | 装对应运行时（共享 → C 盘），见下表 |
+| 版本 | 运行时大版本、Python/Node 版本、架构 | "需要 .NET 8.0"、"EBADENGINE"、"Requires-Python" | 升级/切换版本；确认命中哪个 exe |
+| 权限 | 是否需管理员；UAC 被关时提权提示可能不出现 | 0x80070005、2502/2503 | 以管理员运行安装程序 |
+
+### 依赖 → 安装动作对照
+
+| 缺失提示 / 场景 | 需要安装 | 备注 |
+|---|---|---|
+| `MSVCP140.dll` / `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll` | VC++ 2015-2022 Redistributable | x64 程序装 x64，x86 程序装 x86；不确定两个都装 |
+| `msvcr120.dll` / `ucrtbase.dll` | VC++ 2013 及更早 / UCRT | 老软件常见 |
+| `api-ms-win-crt-*.dll` | UCRT（Win10 自带） | 缺失多见于精简系统 |
+| "To run this application, you must install .NET" | .NET 运行时（Desktop Runtime / ASP.NET Core Runtime） | 按提示的大版本（6.0 / 8.0）装，架构一致 |
+| 空白窗口 / `WebView2Loader.dll` 缺失 | WebView2 Runtime（Evergreen） | Electron / 现代桌面应用 |
+| "This app can't run on your PC" / `0xc000007b` | 无（架构不匹配） | 换 x64/x86/arm64 对应安装包；或 DLL 混用 |
+| `java` 不是命令 / `UnsupportedClassVersionError` | 对应大版本 JDK/JRE | 核对 JAVA_HOME 与 PATH |
+| `pip` "No matching distribution" / `Requires-Python` | 换 Python 版本或换 wheel | 确认解释器路径（Store 占位 vs 真实 Python） |
+| `npm` `EBADENGINE` | 换 Node 版本（nvm / LTS） | 看 `package.json` engines |
+| `ERROR: Microsoft Visual C++ 14.0 or greater is required` | VC++ Build Tools 或 prebuilt wheel | 优先换带预编译 wheel 的版本 |
+
+> 运行时属于**系统级依赖**，按安装位置策略装 C 盘默认位置；装完当前会话 PATH 可能不刷新，验证要用新进程或重新读取 PATH。
+
+---
+
+## 16. 安装失败错误码与症状对照（先查表，再动手）
+
+### MSI 错误码（`msiexec` 退出码 / 弹窗错误码）
+
+| 码 | 含义 | 首选动作 |
+|---|---|---|
+| 1603 | 致命错误（通用） | 看 `MSI*.LOG` 找第一个 `Return value 3` 上下的真实原因：权限 / 文件占用 / 依赖缺失 / 磁盘 |
+| 1618 | 另一个安装正在进行 | 等 `msiexec` 结束（任务管理器看 `msiexec.exe`），或重启 |
+| 1612 | 安装源不可用 | 安装包被删/网络源断；重新获取安装包 |
+| 1619 | 无法打开安装包 | 包损坏或下载不完整 → 重新下载并校验 SHA256 |
+| 1638 | 已安装另一版本 | 先卸载旧版或升级安装 |
+| 1641 / 3010 | 安装成功，需要重启 | 提示用户重启，重启后再冒烟 |
+| 2502 / 2503 | 每用户安装失败（常伴随 TEMP 不可写/权限） | 修 `%TEMP%` 权限、以管理员运行、检查系统盘权限 |
+| 1722 | RPC 服务不可用 | `msiserver` 异常：`net start msiserver`；仍失败查服务/重启 |
+| 1935 | 程序集安装失败（依赖/VC++/注册表） | 装 VC++ 可再发行组件，检查事件日志 |
+| 1335 | CAB 文件损坏 | 安装包损坏 → 重新下载 |
+| 2753 / 2755 | 服务器返回意外错误（权限/临时目录） | 以管理员运行；检查 TEMP 与安装目录 ACL |
+
+### 常见退出码 / 弹窗
+
+| 症状 | 可能原因 | 处理 |
+|---|---|---|
+| `0x80070005` 拒绝访问 | 权限不足 / 杀软拦截 / 文件被占用 | 提权、暂停杀软仅作提示、关闭占用进程 |
+| `0x80070643` 安装失败 | 通用安装失败 | 看日志（MSI / setup / 事件查看器） |
+| `0x80070570` 文件或目录损坏 | 下载不完整 / 磁盘问题 | 重新下载 + `chkdsk` |
+| `0x8007000e` 内存不足 | 磁盘/TEMP 不足或并发安装 | 清理空间、关闭占用 |
+| `0xc000007b` / "无法正常启动" | 32/64 位 DLL 混用或架构不匹配 | 装对应架构运行时；重装 x64/x86 版本 |
+| "This app can't run on your PC" | 架构/系统版本不符 | 换安装包 |
+| "缺少 MSVCP140.dll / VCRUNTIME140.dll" | 缺 VC++ 2015-2022 | 装对应架构 VC++ |
+| "需要安装 .NET 桌面运行时 x.x" | 缺 .NET 运行时 | 装对应大版本 Desktop Runtime |
+| 空白窗口 / 界面不渲染 | 缺 WebView2 Runtime | 装 Evergreen Runtime |
+| "不是内部或外部命令"（刚装完） | 当前会话 PATH 未刷新 / 未加入 PATH | 新开进程；检查 PATH 与 `Get-Command` 命中路径 |
+| "另一个程序正在使用此文件" / `os error 32` | 文件被占用 | 关进程 / 重启后再装 |
+| 安装中途卡住无进度 | 下载源慢 / 代理 / 被墙 | 换镜像源、放大超时、测 DNS（第 12 节） |
+| `exit status 1` 且无明确报错 | 多为路径超 260 / 权限 / 磁盘满 | `Test-PathLength.ps1` + 磁盘 + TEMP |
+
+### 判定原则
+
+1. 先拿到**退出码 + 日志关键行 + 环境检查结果**三件证据，再下结论。
+2. 一次只改一个变量（比如先只补 VC++ 再重试），避免归因不清。
+3. 每个结论必须能对应到错误码或日志行；没有证据的写「未确认」。
+4. 不通过关闭杀毒/防火墙/跳过签名校验来"让它装上去"。
+
+---
+
+## 17. 安装日志与证据位置
+
+| 来源 | 位置 / 命令 |
+|---|---|
+| MSI 默认日志 | `%TEMP%\MSI*.LOG`（按修改时间倒序看最新） |
+| MSI 详细日志 | `msiexec /i "<msi>" /L*v "%TEMP%\install-<name>.log"`（装完/失败后搜 `Return value 3`） |
+| EXE 安装器日志 | `%TEMP%` 下 `setup*.log`、`*install*.log`；或 `setup.exe /LOG="<path>"`（以官方为准） |
+| winget 日志 | `%LOCALAPPDATA%\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir` |
+| 事件查看器 | `Application` 日志，源 `MsiInstaller` / `Application Error`（`Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='MsiInstaller'} -MaxEvents 20`） |
+| pip / uv | `pip install -v`；uv 失败时加 `-v` 看解析/下载阶段 |
+| npm | `npm install --loglevel=verbose`；`%LOCALAPPDATA%\npm-cache\_logs\` |
+
+诊断报告里只贴关键行（首个错误、`Return value 3` 上下文、缺失 DLL 名），并注明日志文件路径，不整段粘贴。
