@@ -148,7 +148,8 @@ Get-ChildItem ([Environment]::GetFolderPath('Startup')) -ErrorAction SilentlyCon
 
 ## 8. 本机实测坑位速记
 
-- 本机（Windows 10 Pro 21H2 / Build 19044）实测：无 winget / scoop / choco / docker / git；`python` 为 WindowsApps 0 字节占位；无 WSL/Hyper-V；Windows Update 被禁用。
+- 本机（Windows 10 Pro 21H2 / Build 19044）实测：无 winget / scoop / choco / docker；`python` 为 WindowsApps 0 字节占位（工具链自带 Python 可用）；无 WSL/Hyper-V；Windows Update 被禁用。
+- git 可用（WorkBuddy 自带 PortableGit）；gh 便携版装在 `C:\Tools\gh\bin`（已入用户 PATH）；凭据在 `%APPDATA%\GitHub CLI\hosts.yml`。
 - 执行策略/安全策略可能拦截 `iex`、直接执行 `.ps1`、`reg.exe`、`cmd.exe`：先落地脚本再 `powershell -NoProfile -ExecutionPolicy Bypass -File`。
 - 工具会话结束会回收其启动的 GUI 子进程；用 `explorer.exe` 启动可稳定存活。
 - 系统删除文件默认进回收站，"删完 C 盘没释放"先查回收站。
@@ -244,3 +245,139 @@ winget install --id Python.Python.3.12 -e    # 全局运行时（若 winget 可�
 与路径长度的配合：普通程序放 D 盘短根（`D:\LangBot`）+ 专属依赖放程序目录内，天然把完整路径压在 260 字符以内；若某程序强制把依赖装到 `AppData\Local\<App>` 深层目录，用目录联接（Junction）把它指到 D 盘短路径（见第 4 节）。
 
 变更确认单「影响范围」里必须写明：本次安装属于哪一类、为什么、目标盘符与路径、预计占用空间。
+
+---
+
+## 12. 域名解析异常（0.0.0.0 / 0.0.0.1）诊断与 hosts 修复
+
+**现象**：浏览器报 `ERR_ADDRESS_UNREACHABLE` / 连接被拒 / OAuth 回调页打不开 / 接口连不上，但网络本身是通的（其它网站正常）。
+
+**原因**：域名被本地网络或上游 DNS 污染，解析成 `0.0.0.0`、`0.0.0.1`、`127.0.0.1` 这类不可达地址；普通 UDP 53 查询换 223.5.5.5 / 8.8.8.8 也照样返回假地址，而 DoH（加密 DNS）能拿到真实边缘 IP。
+
+### 30 秒判定（全部只读）
+
+```powershell
+# 一键诊断（推荐）：系统解析 vs DoH 解析 vs hosts 配置 vs TCP 443 vs HTTPS
+powershell -NoProfile -ExecutionPolicy Bypass -File "<expert-dir>\skills\win-ops-qa\scripts\Test-NetDiag.ps1" -Targets <域名1,域名2> -OutFile "<workspace>\netdiag-<date>.md"
+
+# 手工对照
+Resolve-DnsName <域名> -Type A | Where-Object Type -eq 'A' | Select-Object Name, IPAddress   # 读 hosts 的真实结果
+nslookup <域名> 223.5.5.5                                                                   # 注意：nslookup 不读 hosts
+curl.exe -sS "https://dns.alidns.com/resolve?name=<域名>&type=A"                            # DoH 真实 IP
+curl.exe -sS --noproxy "*" -o NUL -w "%{http_code} %{remote_ip}`n" "https://<域名>/"          # 绕过代理直连测试
+```
+
+判定表：
+
+| 系统解析 | DoH 解析 | 判定 | 处理 |
+|---|---|---|---|
+| `0.0.0.0` / `0.0.0.1` / `127.0.0.1` | 真实公网 IP | **DNS 污染/被拦截** | 走下面 hosts 修复 |
+| 真实公网 IP | 任意 | 解析正常 | 测 TCP 443 / HTTPS：不通查代理、防火墙、安全软件；通则问题在应用层 |
+| 解析失败 | 真实公网 IP | 本地解析失败或被 hosts 拦 | 查 DNS 服务器设置与 hosts 条目 |
+| 无 A 记录 | 无 A 记录 | 域名不存在/已下线 | 核对域名拼写与产品配置 |
+
+### 修复步骤（hosts 是系统文件，先出确认单 + 备份）
+
+```powershell
+# 1) 备份 hosts 到工作区
+Copy-Item "$env:SystemRoot\System32\drivers\etc\hosts" "<workspace>\backup\hosts.before-<tag>.bak"
+
+# 2) 追加带标记块的真实 IP（IP 取 DoH 返回的前两个；需管理员）
+$hp = "$env:SystemRoot\System32\drivers\etc\hosts"
+$block = "`r`n# --- fix <tag> (<date>): <域名> 被本地 DNS 指向 0.0.0.1 ---`r`n<ip1> <域名>`r`n<ip2> <域名>`r`n# --- end ---`r`n"
+[IO.File]::AppendAllText($hp, $block, (New-Object System.Text.UTF8Encoding($false)))
+
+# 3) 刷新并验证（Resolve-DnsName / curl 直连；不要用 nslookup 验收）
+ipconfig /flushdns
+Resolve-DnsName <域名> -Type A | Where-Object Type -eq 'A' | Select-Object Name, IPAddress
+curl.exe -sS --noproxy "*" -o NUL -w "%{http_code} %{remote_ip}`n" "https://<域名>/"
+```
+
+回滚：删掉 hosts 里 `# --- fix <tag> ...` 到 `# --- end ---` 之间的行 → `ipconfig /flushdns`。
+
+### 注意
+
+- **`nslookup` 不读 hosts**：加了 hosts 它仍然返回 0.0.0.1，别拿它当验收依据；用 `Resolve-DnsName` 或 `curl --noproxy "*"`。
+- **浏览器安全 DNS（DoH）会绕过 hosts**：Edge/Chrome 开了"使用安全 DNS"时仍可能解析失败，需要在浏览器设置里关闭，或用 `chrome://net-internals/#dns` / `edge://net-internals/#dns` 清缓存。
+- **边缘 IP 会变**：hosts 是临时修复；失效时重新用 DoH 查 IP 替换（命令见上）。IPv6 污染可再查 `type=AAAA`。
+- **本机实测**：`codebuddy.ai` / `www.codebuddy.ai` 被解析到 `0.0.0.1`（路由器 DNS 与直连 223.5.5.5 / 119.29.29.29 / 8.8.8.8 都是），DoH 返回 `43.168.22.113` / `43.168.20.186`；写 hosts + `flushdns` 后 OAuth 端点立即恢复 302。
+
+---
+
+## 13. GitHub 发布与凭据选择
+
+### 三条路线对比（本机实测）
+
+| 路线 | 凭证 | 能建仓库 | 能推二进制 | 能推提交历史 | 适用 |
+|---|---|---|---|---|---|
+| WorkBuddy GitHub 连接器 | 服务端 GitHub App 令牌 | ❌ 403 `Resource not accessible by integration` | ❌ 仅文本 | ❌ 逐文件 API | 对**已有**仓库读文件、提 PR、看 issue |
+| **gh CLI + 设备码**（推荐） | gh OAuth 用户令牌（`repo` scope） | ✅ | ✅ | ✅ | 建仓库 + 完整 `git push`，不暴露 token |
+| 经典 PAT（勾 `repo`） | 用户令牌 | ✅ | ✅ | ✅ | 同上；token 需在对话里粘贴，用完建议吊销 |
+| fine-grained PAT | 细粒度令牌 | ✅（需 `Administration: R/W` + `Contents: R/W`，All repositories） | ✅ | ✅ | 权限最小但配置繁琐 |
+
+**连接器边界**：连接器的 `create_repository` 返回 403 是令牌类型决定的，重新授权无效；`push_files` 只接受文本内容，PNG 等二进制无法正确上传。要"建仓库 + 完整推送"必须走本地 `gh` / `git` + 用户令牌。
+
+### gh 便携版安装（不依赖 winget）
+
+```powershell
+# 1) 查最新版本与 Windows 包
+curl.exe -sS https://api.github.com/repos/cli/cli/releases/latest   # 看 tag_name 与 gh_<ver>_windows_amd64.zip
+# 2) 下载（中断用 -C - 续传；解压前校验 zip 完整）
+curl.exe -sSL -o "%TEMP%\gh.zip" "https://github.com/cli/cli/releases/download/v<ver>/gh_<ver>_windows_amd64.zip"
+# 3) 解压到 C:\Tools\gh（全局 CLI → C 盘；目录短，规避 MAX_PATH）
+# 4) 加入用户 PATH
+$p = [Environment]::GetEnvironmentVariable('Path','User')
+if ($p -notlike '*C:\Tools\gh\bin*') { [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';C:\Tools\gh\bin'), 'User') }
+```
+
+### 设备码授权（推荐，不暴露 token）
+
+1. 打开 `https://github.com/login/device`，输入一次性 8 位码（如 `8591-16B1`，15 分钟内有效）。
+2. 授权后 `gh` 拿到 `repo` scope 令牌，写入 `%APPDATA%\GitHub CLI\hosts.yml`（Windows 下 gh 配置在 **`%APPDATA%\GitHub CLI\`**，不是 `~/.config/gh`）。
+3. `gh auth setup-git` 把 `credential.https://github.com.helper` 写进全局 git 配置，之后 `git push` 免密。
+
+**坑**：
+- `gh auth login --with-token` 要求令牌同时带 `read:org`；只有 `repo` 会报 `error validating token: missing required scope 'read:org'`。解决：用 gh 自带设备码流程；或手写 `hosts.yml`（`users:` 下用 `<login>: {}`，写成 `<login>:` 会 invalid yaml），之后 `gh` 仍可用（`auth status` 会警告缺 `read:org`，不影响仓库操作）。
+- 设备码流程的令牌是 `gho_` 开头；`gh auth status` 会提示 `Missing required token scopes: 'read:org'`，想消掉可 `gh auth refresh -h github.com -s read:org` 再授权一次。
+
+### 仓库文件准备
+
+- `.gitattributes`：`*.ps1 -text`（原样保存 UTF-8 BOM + CRLF；`working-tree-encoding=UTF-8-BOM` 在本机 git 会报 `failed to encode`）；`*.md text eol=lf`、`*.json text eol=lf`、`*.png binary`。
+- `.gitignore`：排除巡检/冒烟/诊断报告与临时文件。
+- `README.md`（面向访客：是什么、能力、目录结构、用法、安装）、`CHANGELOG.md`、`LICENSE`。
+- 本地：`git init -b main` → `git add -A` → `git commit`；克隆到临时目录自检脚本字节（BOM / CRLF 数 / PNG 哈希）一致。
+
+### 建仓 + 推送 + 核对
+
+```powershell
+cd <repo-dir>
+gh repo create <name> --public --source=. --remote=origin --push --description "<描述>"
+# 核对
+git ls-remote origin                                  # HEAD 与本地 git rev-parse HEAD 一致
+gh api "repos/<owner>/<repo>/git/trees/main?recursive=1" --jq '.tree[] | "\(.type) \(.size // 0)\t\(.path)"'
+gh api -H "Accept: application/vnd.github.raw" "repos/<owner>/<repo>/contents/<path>?ref=main"   # 抽检字节/BOM
+```
+
+**安全收尾**：临时令牌文件（轮询脚本、token 文件）立即删除；token 不写入仓库、git 配置、报告；报告里只写仓库地址、commit SHA、文件清单。
+
+**常见报错对照**：
+
+| 报错 | 原因 | 处理 |
+|---|---|---|
+| `403 Resource not accessible by integration` | 用的是连接器/GitHub App 令牌 | 换 gh 设备码或 PAT |
+| `missing required scope 'read:org'` | `gh auth login --with-token` 校验 | 用设备码流程 / 手写 hosts.yml / 补 `gh auth refresh` |
+| `invalid yaml`（hosts.yml） | 换行被写成字面量或 `<login>:` 空值 | 逐行拼接写文件，`<login>: {}` |
+| `failed to encode ... from UTF-8-BOM to UTF-8` | `.gitattributes` 用了 `working-tree-encoding` | 改 `*.ps1 -text` |
+| `ERR_ADDRESS_UNREACHABLE`（OAuth 页） | 域名被 DNS 污染成 0.0.0.1 | 见第 12 节 |
+
+---
+
+## 14. 便携 CLI 工具安装与 PATH（通用）
+
+适用：没有 winget/scoop/choco 时安装单个 CLI 工具（gh、jq、rg、uv 等）。
+
+1. 查官方 release 的最新版本与 Windows 资产名（`api.github.com/repos/<owner>/<repo>/releases/latest`）。
+2. 下载到 `%TEMP%`；超时中断先看文件大小，用 `curl -C -` 续传；解压前校验 zip 完整性/哈希。
+3. 解压到短路径：全局 CLI → `C:\Tools\<tool>\bin`（按安装位置策略，系统级/全局 CLI 放 C 盘）；程序专属工具 → 程序目录内。
+4. 用户级 PATH 追加（免管理员）：`[Environment]::SetEnvironmentVariable('Path', $old.TrimEnd(';') + ';C:\Tools\<tool>\bin', 'User')`；当前会话立即生效要重新读取 Machine+User 拼接。
+5. 验证：`<tool> --version`；登记台账；记录回滚（删目录 + 去掉 PATH 条目）。

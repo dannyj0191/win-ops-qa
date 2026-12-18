@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.3.0] - 2026-12-18
+
+### Added
+- 新增只读脚本 `skills/win-ops-qa/scripts/Test-NetDiag.ps1`：对比系统解析与 DoH 解析、核对 hosts 配置、探测 TCP 443 与 HTTPS；识别 `0.0.0.0 / 0.0.0.1 / 127.0.0.1` 类 DNS 污染并给出 hosts 修复命令（含模拟污染分支实测）。
+- Agent 提示词新增**模式 E：网络诊断与 GitHub 发布**（E1 打不开/连不上、E2 发布到 GitHub），任务路由表与核心能力同步新增两项。
+- `playbook.md` 新增第 12 节「域名解析异常（0.0.0.0 / 0.0.0.1）诊断与 hosts 修复」、第 13 节「GitHub 发布与凭据选择（连接器 / gh 设备码 / PAT 边界与常见报错对照）」、第 14 节「便携 CLI 工具安装与 PATH」。
+- 环境经验新增：DNS 污染判定与 hosts 修复注意点（`nslookup` 不读 hosts、浏览器 DoH 绕过 hosts、边缘 IP 会变）、GitHub 凭据边界（连接器 403、gh 缺 `read:org`、`%APPDATA%\GitHub CLI\hosts.yml` 位置与 YAML 写法）、`.gitattributes` 用 `*.ps1 -text` 保护 BOM+CRLF、大文件下载续传、命令行写文件避免 `\n` 转义。
+- 变更确认单模板新增「网络 / hosts / DNS」影响范围行；常用命令速查新增 DNS/DoH/hosts 与 gh 发布命令。
+
+### Changed
+- 模式 D 失败定位顺序在「网络/镜像源」前加入 DNS 检查（`Test-NetDiag.ps1`）；硬性规则「先确认后动手」明确包含改 hosts/DNS。
+
 ## [2.2.0] - 2026-12-18
 
 ### Added

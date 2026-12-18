@@ -1,6 +1,6 @@
 ---
 name: win-ops-qa
-description: "装机匠配套工具箱（Windows 桌面运维与软件测试）：只读环境巡检采集脚本 Inspect-WinOps.ps1、安装后冒烟证据采集脚本 Test-InstallState.ps1、变更确认单/冒烟测试报告/软件台账模板，以及无包管理器降级与排障 playbook。当需要给这台 Windows 做只读巡检、装完软件做冒烟测试、出变更确认单、登记软件台账或排查装完起不来的问题时使用。"
+description: "装机匠配套工具箱（Windows 桌面运维与软件测试）：只读环境巡检采集脚本 Inspect-WinOps.ps1、安装后冒烟证据采集脚本 Test-InstallState.ps1、路径长度诊断 Test-PathLength.ps1、网络连通性与 DNS 污染诊断 Test-NetDiag.ps1、变更确认单/冒烟测试报告/软件台账模板，以及无包管理器降级、排障、hosts 修复与 GitHub 发布 playbook。当需要给这台 Windows 做只读巡检、装完软件做冒烟测试、出变更确认单、登记软件台账、排查装完起不来、排查网页/接口打不开（DNS 解析到 0.0.0.0/0.0.0.1）或把项目发布到 GitHub 时使用。"
 ---
 
 # win-ops-qa 工具箱
@@ -14,6 +14,7 @@ description: "装机匠配套工具箱（Windows 桌面运维与软件测试）�
 | `scripts/Inspect-WinOps.ps1` | 一键采集环境巡检数据并生成 Markdown 报告（系统、磁盘、运行时与包管理器、已装软件、自启项、监听端口、进程内存 Top、安全组件与长路径开关、异常清单） | ✅ 只读 |
 | `scripts/Test-InstallState.ps1` | 冒烟测试证据采集（进程存活与路径、子进程、文件版本与 SHA256、端口监听归属、自启项匹配、卸载注册表项匹配） | ✅ 只读 |
 | `scripts/Test-PathLength.ps1` | 路径长度诊断：长路径开关 LongPathsEnabled、关键环境路径长度、扫描目录最长完整路径与 ≥200/≥260 条目数、Top 10 最长路径（诊断"路径超 260 导致装不上"） | ✅ 只读 |
+| `scripts/Test-NetDiag.ps1` | 网络连通性诊断：对比系统解析与 DoH 解析、核对 hosts 配置、探测 TCP 443 与 HTTPS 响应；识别 `0.0.0.0 / 0.0.0.1 / 127.0.0.1` 类 DNS 污染并给出 hosts 修复建议（诊断"网页/接口打不开、ERR_ADDRESS_UNREACHABLE"） | ✅ 只读 |
 
 ### 调用方式（Windows PowerShell 5.1 兼容）
 
@@ -28,6 +29,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<expert-dir>\skills\win-ops
 
 # 路径长度诊断：扫描安装根目录下的最长路径（排查"路径超 260 装不上"）
 powershell -NoProfile -ExecutionPolicy Bypass -File "<expert-dir>\skills\win-ops-qa\scripts\Test-PathLength.ps1" -Path "D:\LangBot" -Threshold 200
+
+# 网络诊断：域名列表用逗号分隔（排查"打不开 / 解析到 0.0.0.1 / 端口不通"）
+powershell -NoProfile -ExecutionPolicy Bypass -File "<expert-dir>\skills\win-ops-qa\scripts\Test-NetDiag.ps1" -Targets codebuddy.ai,www.codebuddy.ai,github.com -OutFile "<workspace>\netdiag-20260101-0930.md"
 ```
 
 `<expert-dir>` 默认是 `%USERPROFILE%\.workbuddy-ai\plugins\marketplaces\my-experts\plugins\win-ops-qa`（或 `WORKBUDDY_CONFIG_DIR` 对应的 my-experts 目录）。
@@ -37,6 +41,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<expert-dir>\skills\win-ops
 - `Inspect-WinOps.ps1`：生成 Markdown 报告文件，并在 stdout 打印报告路径、关键计数与异常条数；某项采集失败会在报告里标「不可用/失败」并计入异常清单，不中断整体。
 - `Test-InstallState.ps1`：把 Markdown 片段打印到 stdout；加 `-OutFile <path>` 可同时落盘。脚本只给证据，**通过/失败判定由你根据「预期」完成**。
 - `Test-PathLength.ps1`：把 Markdown 报告打印到 stdout（`-OutFile` 可落盘）；判定「正常 / 偏长（≥200）/ 超限（≥260）」，超限或偏长会计入「结论与建议」。
+- `Test-NetDiag.ps1`：把 Markdown 表格打印到 stdout（`-OutFile` 可落盘）；每行给出 系统解析 / DoH 解析 / hosts 配置 / TCP 443 / HTTPS / 判定，污染项在「结论与建议」里附 hosts 修复命令。**hosts 修复本身不在脚本里做**，需按确认单执行。
 
 ## 模板（`templates/`）
 
@@ -48,7 +53,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<expert-dir>\skills\win-ops
 
 ## 参考（`references/`）
 
-- `references/playbook.md`：无包管理器降级决策树、镜像源与超时、常见静默安装参数、回滚手段、Junction 迁移、回收站核对、排障顺序、本机实测坑位。
+- `references/playbook.md`：无包管理器降级决策树、镜像源与超时、常见静默安装参数、回滚手段、Junction 迁移、回收站核对、排障顺序、本机实测坑位、路径长度（MAX_PATH 260）、安装位置策略、**DNS 污染（0.0.0.0/0.0.0.1）诊断与 hosts 修复**、**GitHub 发布与凭据选择（gh 设备码 / PAT / 连接器边界）**、便携 CLI 工具安装与 PATH。
 
 ## 使用纪律
 
