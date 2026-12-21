@@ -484,3 +484,133 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "<expert-dir>\skills\win-ops
 | npm | `npm install --loglevel=verbose`；`%LOCALAPPDATA%\npm-cache\_logs\` |
 
 诊断报告里只贴关键行（首个错误、`Return value 3` 上下文、缺失 DLL 名），并注明日志文件路径，不整段粘贴。
+---
+
+## 18. 受限网络下的大文件下载与校验（慢速 / 易断）
+
+**先测速再决定策略**（只读）：
+
+```bash
+curl -sSL --max-time 40 -o /dev/null -w "http=%{http_code} bytes=%{size_download} speed=%{speed_download} B/s time=%{time_total}s\n" -r 0-8388607 "<url>"
+```
+
+- 估算时间 = 文件大小 ÷ 速度。单线程 > 10 分钟就上分片并发（本机实测单线程 ~100 KB/s，223MB 要 35 分钟；12 并发约 6 分钟）。
+- 下载前先拿到官方字节数与校验值（GitHub Release 的 `latest.yml` 里有 base64 编码的 SHA512；Release 页/官方文档有 SHA256）。
+
+**分片并行 + 合并 + 校验（bash / Git Bash 模板）**：
+
+```bash
+mkdir -p parts && cd parts
+URL="https://.../app-setup.exe"; SIZE=223539880; N=12
+CHUNK=$(( (SIZE + N - 1) / N ))
+for i in $(seq 0 $((N-1))); do
+  s=$((i*CHUNK)); e=$((s+CHUNK-1)); [ $e -ge $SIZE ] && e=$((SIZE-1))
+  curl -sSL --retry 8 --retry-delay 3 --max-time 2400 -r "$s-$e" -o "part.$(printf '%02d' $i)" "$URL" &
+done
+wait
+ls -l part.* | awk '{s+=$5} END {print "TOTAL="s}'
+cat part.* > ../app-setup.exe
+```
+
+- **分片完整性检查**：除最后一片外每片应恰好 `CHUNK` 字节；某片短了/0 字节 → 只补该片：整片重下用 `-o`，续传用 `-r <已有字节>-<end>` **追加**（`>> part.NN`）。
+- **`-r` 与 `-C -` 不能同时用**（curl 报 `option -r: is badly used here`）；分片续传就是「range 起点 = 已有字节数 + 追加写」。
+- 合并后必须校验：字节数 + SHA256/SHA512 + 数字签名；全部一致再安装，不一致删掉重下。
+
+**PowerShell 校验（GitHub `latest.yml` 的 base64 SHA512 对比）**：
+
+```powershell
+$f = "D:\Downloads\<app>\app-setup.exe"
+$hex = (Get-FileHash -Path $f -Algorithm SHA512).Hash
+$b64 = [Convert]::ToBase64String([byte[]]($hex -split '(?<=\G..)(?=.)' | ForEach-Object { [Convert]::ToByte($_,16) }))
+"size=$((Get-Item $f).Length) sha512_b64=$b64"
+(Get-AuthenticodeSignature -FilePath $f) | Select-Object Status, @{n='Signer';e={$_.SignerCertificate.Subject}}, @{n='Issuer';e={$_.SignerCertificate.Issuer}}
+```
+
+- 校验记录写入下载目录 `SHA512SUMS.<name>.txt`（含来源 URL、大小、哈希、签名、日期），清理分片目录。
+- **慢网络下的其它替代**：npm 包安装到独立目录（`npm install --prefix D:\App\<tool> <pkg>@<ver>` → 生成 `<tool>.cmd` 包装脚本调用 `node_modules\<pkg>\...`，Node 写工具链自带 `node.exe` 并留 `node` 兜底 → 用户 PATH 追加该目录 → `<tool> --version` 验证）；GitHub 源码在宿主下 `codeload.github.com/<owner>/<repo>/tar.gz/refs/heads/main` 再 `scp` 进 VM/目标机（VM 内 `git clone` 常见 `GnuTLS recv error`）。
+
+---
+
+## 19. 虚拟化与容器降级路线（精简系统 / 无 WSL2 / Docker Desktop 装不上）
+
+### 何时走这条路线
+
+需要 Docker Desktop / WSL2 / Linux 容器，但本机探测显示不可行（先跑 `Test-Virtualization.ps1`）：
+
+- `Get-WindowsOptionalFeature` / `dism` 对 `VirtualMachinePlatform`、`Microsoft-Hyper-V-All` 返回空或 Feature unknown（精简/改造镜像）；
+- `wsl.exe` 不存在、`vmcompute` 服务不存在；
+- 此时 **Docker Desktop 路线直接放弃**，给用户 2~3 个选项（标注推荐）：① **VirtualBox + Linux VM + Docker Compose**（本机实测可行）；② 远端托管/云主机；③ 放弃。
+
+### VirtualBox 安装（本机实测）
+
+- 官方安装包静默安装到**默认 C 盘路径** `C:\Program Files\Oracle\VirtualBox`；虚拟化平台驱动/服务属系统级组件，按安装位置策略作例外并在台账写明原因。
+- 坑：`INSTALLDIR=D:\App\VirtualBox`（或 `D:\VirtualBox`）静默安装报 **1603**，安装日志里是 `VBoxInstallHelper: CheckTargetDir: Checking failed with VERR_INVALID_NAME` → 别在非默认路径上死磕，直接用默认路径。
+- 装完核对：`VBoxManage --version`、服务 `VBoxSup` 为 Running、`Test-Virtualization.ps1` 能列出 VM。
+
+### 建 VM（Ubuntu cloud image + cloud-init）
+
+```powershell
+$vb = "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
+& $vb createvm --name bytebot --ostype Ubuntu_64 --register
+& $vb modifyvm bytebot --memory 4096 --cpus 4 --graphicscontroller vmsvga --nic1 nat
+& $vb createmedium disk --filename "D:\VMs\bytebot\bytebot.vdi" --size 40960
+& $vb storagectl bytebot --name SATA --add sata --controller IntelAhci
+& $vb storageattach bytebot --storagectl SATA --port 0 --device 0 --type hdd --medium "D:\VMs\bytebot\bytebot.vdi"
+& $vb storageattach bytebot --storagectl SATA --port 1 --device 0 --type dvddrive --medium "D:\VMs\bytebot\seed\seed.iso"
+& $vb modifyvm bytebot --natpf1 "ssh,tcp,127.0.0.1,2222,,22" --natpf1 "ui,tcp,127.0.0.1,9992,,9992"
+```
+
+- **镜像**：Ubuntu cloud image 的 `.vmdk`（`cloud-images.ubuntu.com`，如 `noble-server-cloudimg-amd64.vmdk`）可直接挂；也可 `clonemedium --format VDI` 转换后 `modifymedium --resize 40960` 扩盘。`minimal` 镜像是 qcow2 格式，不能直接给 VirtualBox 用。云镜像默认无密码，靠 cloud-init 建用户 + SSH 公钥。
+- **cloud-init NoCloud seed.iso**：卷标必须是 `cidata`，内含 `user-data`（`#cloud-config`：users + ssh_authorized_keys + NOPASSWD sudo + packages + runcmd）与 `meta-data`（instance-id、local-hostname）。用 Python `pycdlib` 生成时开 Rock Ridge + Joliet，ISO9660 名必须是 8.3（`/USER_DAT.;1`、`/META_DAT.;1`，写 `/USER-DATA;1` 会报文件名非法）。验证：VM 内出现 `/var/lib/cloud/instance/` 或 runcmd 写的标记文件。
+- **内存规划**：VM 内存 ≤ 宿主物理内存 25%~30%（本机 16GB → 4GB；实测给 6GB 时宿主只剩 1.2GB 空闲，4GB 后宿主空闲 5.12GB）。改内存：`controlvm <vm> acpipowerbutton` 关机 → `modifyvm <vm> --memory 4096` → 再启动。
+- **端口转发只绑 127.0.0.1**：`--natpf1 "名称,tcp,127.0.0.1,宿主端口,,客机端口"`，安全靠回环绑定，不要写 0.0.0.0。
+- **启停与登录**：`startvm <vm> --type headless`；`controlvm <vm> acpipowerbutton`（ACPI 优雅关机）；`showvminfo <vm> --machinereadable | findstr VMState`；SSH `ssh -i <key> -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=<file> ubuntu@127.0.0.1`，`scp -P 2222`（注意 scp 用大写 `-P`）。给用户在工作目录留 `start/stop/status/ssh-<vm>.cmd` 便捷脚本。
+- **重启恢复**：容器用 `restart: unless-stopped`，VM 重启后容器栈自动恢复（实测重启 VM 后 4 个容器自动 Up）。
+
+### VM 内 Docker 踩坑（本机实测）
+
+| 症状 | 原因 | 处理 |
+|---|---|---|
+| `docker pull` 卡住；日志 `lookup production.cloudfront.docker.com on 127.0.0.53:53: server misbehaving` | 系统解析器（127.0.0.53）不可用 | `/etc/docker/daemon.json` 加 `"dns":["223.5.5.5","119.29.29.29"]`（可同时加 `log-driver`/`log-opts`），`sudo systemctl restart docker` |
+| Docker Hub 镜像拉不动 | 网络到 Docker Hub 受限 | `docker pull mirror.gcr.io/library/<img>:<tag>` 或 `public.ecr.aws/docker/library/<img>:<tag>` → `docker tag <mirror>/... <img>:<tag>` → `docker rmi` 别名 |
+| GHCR 大层（GB 级）反复中断/回退 | 单连接慢且易断 | 先 `docker pull` 一次让小层与 manifest 落盘；再按 manifest 取各层 digest+size，range 分片并行 + 断点追加下载到 `/tmp/blob-<hex>`，`sha256sum` 校验后 `sudo install -o root -g root -m 644 /tmp/blob-<hex> /var/lib/containerd/io.containerd.content.v1.content/blobs/sha256/<hex>`；再 `docker pull` 会显示 "Already exists" 秒级完成 |
+| VM 内 `git clone` 报 `GnuTLS recv error` | VM 直连 GitHub 不稳 | 宿主下 `codeload.github.com/.../tar.gz/refs/heads/main` → `scp` 进 VM 解压 |
+| SSH 批量杀进程杀不掉/命令空输出 | `pkill -f` 匹配到自己的 ssh 命令行 | 用字符类模式 `pkill -f "[f]etch-blob"` 或数字 PID |
+
+> 宿主可能走本地代理而 VM 的 NAT 直连不走代理，两边速度要分别测；VM 内下载慢同样用第 18 节的分片法。
+
+### 冒烟与回滚
+
+- 冒烟：宿主 `curl` 转发端口（Web 200 且 `<title>` 正确、API `/health` 或列表接口 200、桌面类可调截图/状态接口）；`Get-NetTCPConnection -State Listen` 确认只监听 127.0.0.1；`Test-Virtualization.ps1 -VmName <vm>` 确认 `VMState="running"`；重启 VM 后复查服务自动恢复；记录宿主空闲内存与 VM 内 `df -h`。
+- 回滚：`controlvm <vm> acpipowerbutton` 关机 → `VBoxManage unregistervm <vm> --delete`（删注册与磁盘）→ 卸载 VirtualBox（控制面板或 `Uninstall.exe`）→ 删 `D:\VMs\<vm>` 与下载缓存。VM 目录里的 `seed/`、`ssh/` 含 SSH 私钥与免密 sudo 配置，提醒用户勿外传。
+
+---
+
+## 20. 安装器行为预判与安装后判定（NSIS/Electron、常驻进程、依赖缺口）
+
+### 安装前先认安装器类型
+
+| 类型 | 识别线索 | 静默 / 目录参数 | 注意 |
+|---|---|---|---|
+| MSI | `.msi` | `msiexec /i <msi> /qn /L*v <log>` | 错误码看第 16 节；目录属性以官方为准 |
+| NSIS（含 electron-builder） | 安装包 `setup.exe`、`/S` 文档；仓库 `electron-builder.config.cjs` | `/S` 静默；`/D=<路径>` **必须放最后且不加引号** | 看 nsis 段：`oneClick` 默认 true → 每用户装到 `%LOCALAPPDATA%\Programs\<App>`，可能忽略 `/D`；`perMachine`/`allowToChangeInstallationDirectory` 决定能否选目录 |
+| 其它 EXE 安装器 | 官方文档 | `/silent` `/VERYSILENT` `/quiet`（以官方为准） | 失败先找 `%TEMP%` 下安装日志 |
+
+- **实测**：electron-builder NSIS 应用（Orca 1.4.316）`orca-windows-setup.exe /S /D=D:\App\Orca` 退出码 0、56 秒，安装器**采纳了 `/D`** 直接落到 D 盘（734MB / 6571 文件），无 C 盘残留、无需 Junction。
+- **预案**：若 `/D` 被忽略（装到了 `%LOCALAPPDATA%\Programs\<App>`）：退出应用 → 整体移动到 `D:\App\<App>` → 原路径建 Junction（见第 4 节）→ 登记映射 → 重新启动验证。
+- **安装前有 pending reboot**：MSI 容易 1618/1603；NSIS 不一定报错，但稳妥起见先重启再装（重启后核对 `LastBootUpTime`、CBS/WU RebootPending、PendingFileRenameOperations 已清）。用户选择"先下载、重启后再装"时：下载 → 校验 → 落 `SHA512SUMS` 记录 → 等重启。
+- 安装后核对清单：安装目录体积与文件数、`VersionInfo`/`--version`、卸载注册表项（HKCU/HKLM/WOW6432Node 三处）、快捷方式（桌面路径用 `[Environment]::GetFolderPath('Desktop')`，本机可能重定向到 D 盘）、用户 PATH 是否新增条目、自启项、监听端口与**绑定地址**（仅 `127.0.0.1` 优于 `0.0.0.0`）。
+
+### 启动与"退出残留"判定（Electron 应用）
+
+- 用 `explorer.exe "<exe>"` 启动（模拟双击），等 10~20 秒再查进程与 `MainWindowTitle`；同时看监听端口归属。
+- **后台驻留属设计行为**：Electron 应用关闭主窗口后，渲染/GPU/网络进程退出，但 daemon（保活 Agent 会话）、终端宿主（如 `orca-terminal-host`）、crashpad 会继续驻留。判定「退出残留」前先看残留进程的命令行和自启项：属设计驻留 → 在冒烟表里写「符合设计」并列出驻留进程；否则才是孤儿进程。
+- **日志**：`%APPDATA%\<App>\logs\`（如 `daemon.log`、`main.trace.ndjson`）；数 `error/fatal` 行数，搜 `Failure`、`Error:`。日志里的 `git version` / `git clone` Failure 往往直接暴露依赖缺口。
+- **依赖缺口单列 ⚠️**：应用能开、版本对，但核心功能依赖外部组件未就绪（如 git 不在 PATH → worktree 不可用；无已登录 CLI Agent → 无法跑 Agent；模型 API Key 未填 → 任务可建但调不了模型）。冒烟结论判「**部分通过**」，报告里写清缺什么、补装命令/配置步骤、补完怎么复测。
+
+### 接入类变更（把外部 CLI / Agent 登记进桌面应用）
+
+- 优先用应用自带 CLI 或设置界面；本机 Orca 实测：`orca agent installed` 列出已识别 Agent（`--json` 更详细），不在 PATH 的 CLI 通过设置 `agentCmdOverrides` 登记（Settings → Agents → Command，或对运行时命名管道发 `settings.mutateAgentLaunch` RPC，参数 `{"type":"command","agent":"<id>","value":"<完整路径>"}`）。
+- 改前备份应用配置（如 `%APPDATA%\Orca\profiles\local-default\profile-state.db`）；改后从应用侧读回确认已持久化（`agentCmdOverrides`、默认 Agent）。
+- 真实验证：`orca agent launch --agent <id> --surface terminal --json` → `orca terminal read --terminal <id> --screen --json` 看屏幕输出 → `orca terminal close --terminal <id> --tab --json` 清理，并检查无残留进程。
+- 路径写规范形式（`C:/...` 或 `C:\...`，别写 `C://...`）；指向工具链内置目录的路径带版本号，工具链升级后会失效，要在报告里提醒；默认参数带 `--yolo`（跳过确认）时提示权限风险。

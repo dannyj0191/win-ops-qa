@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.5.0] - 2026-12-21
+
+### Added
+- 新增只读脚本 `skills/win-ops-qa/scripts/Test-Virtualization.ps1`：虚拟化与容器运行环境诊断——CPU 虚拟化固件 / SLAT、Windows 可选功能（WSL / VirtualMachinePlatform / Hyper-V / HypervisorPlatform / Containers，DISM 返回空或失败时回退 CIM 并标注精简镜像）、`wsl.exe` / `docker.exe` 与相关服务、VirtualBox 版本与虚拟机列表/状态/内存/vCPU；结论按「WSL2 可用 / 未启用 / 不可用 → 推荐 VirtualBox + Linux VM」三态给路线建议，附内存规划与「端口转发只绑 127.0.0.1」提醒（`-VmName` 可看指定 VM 的启停命令）。
+- `playbook.md` 新增第 18 节「受限网络下的大文件下载与校验」（先测速估时、分片并行 range 下载模板、分片完整性核对与续传、`-r` 与 `-C -` 互斥、SHA512 base64 对比 `latest.yml` + Authenticode、npm `--prefix` + `.cmd` 包装）、第 19 节「虚拟化与容器降级路线」（精简镜像判定、VirtualBox 默认 C 盘与 1603/`VERR_INVALID_NAME` 坑、`VBoxManage` 建 VM、Ubuntu cloud image、cloud-init `seed.iso`、内存规划、NAT 仅 127.0.0.1、VM 内 Docker DNS / 镜像源 / containerd blob 预置、启停脚本、冒烟与回滚）、第 20 节「安装器行为预判与安装后判定」（MSI/NSIS/electron-builder 参数与 `/D` 规则、`/D` 被忽略的 Junction 预案、Electron 后台驻留判定、日志与依赖缺口 ⚠️ 部分通过、外部 CLI/Agent 接入验证）。
+- Agent 提示词：任务路由新增 **F 虚拟化降级部署**；核心能力新增第 10 项（受限网络下载与大文件校验）与第 11 项（虚拟化/容器降级部署与 VM 运维）；新增「模式 F」工作流；模式 B 补充下载前测速与安装器类型预判；模式 D 补充 Electron 驻留判定、日志位置与依赖缺口判定；环境经验新增精简镜像、VirtualBox 安装路径坑、VM 内存规划、VM 内 Docker 三坑、大文件分片下载、NSIS/electron-builder、Electron 后台驻留、依赖缺口、npm 单程序 CLI、Orca 接入已装 Agent 等条目；常用命令速查补充测速/分片/校验与 VBoxManage 命令；输出规范补充「⚠️ 部分通过」。
+
 ## [2.4.0] - 2026-12-18
 
 ### Added
